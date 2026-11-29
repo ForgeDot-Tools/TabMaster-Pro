@@ -3,33 +3,37 @@
  * Handles tab events, alarms, context menus, and auto-grouping.
  */
 
-import { getSettings, updateTabActivity, pruneTabActivity, popProgrammaticTab, markTabAsManuallyGrouped, forgetManuallyGroupedTab } from './utils/storage.js';
-import { autoGroupByDomain, getDomain, collapseAllExceptActive } from './utils/tabManager.js';
+import { getSettings, updateTabActivity, pruneTabActivity, popProgrammaticTab, markTabAsManuallyGrouped, forgetManuallyGroupedTab, getSnoozedTabs, removeSnoozedTab, saveSnoozedTab } from './utils/storage.js';
+import { autoGroupByDomain, getDomain, collapseAllExceptActive, hibernateTabs } from './utils/tabManager.js';
 import { saveCurrentSession } from './utils/sessionManager.js';
 
 // ─── Context Menus ───────────────────────────────────────────────────────────
 
 chrome.runtime.onInstalled.addListener(async () => {
-  // Create context menu items
-  chrome.contextMenus.create({
-    id: 'tabmaster-group-all',
-    title: 'TabMaster: Group all tabs by domain',
-    contexts: ['action'],
-  });
-  chrome.contextMenus.create({
-    id: 'tabmaster-save-session',
-    title: 'TabMaster: Save current session',
-    contexts: ['action'],
-  });
-  chrome.contextMenus.create({
-    id: 'tabmaster-settings',
-    title: 'TabMaster: Open settings',
-    contexts: ['action'],
+  // Create context menu items safely
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: 'tabmaster-group-all',
+      title: 'ForgeTabs: Group all tabs by domain',
+      contexts: ['action'],
+    });
+    chrome.contextMenus.create({
+      id: 'tabmaster-save-session',
+      title: 'ForgeTabs: Save current session',
+      contexts: ['action'],
+    });
+    chrome.contextMenus.create({
+      id: 'tabmaster-settings',
+      title: 'ForgeTabs: Open settings',
+      contexts: ['action'],
+    });
   });
 
-  // Set up recurring alarm for stale-tab checks
+  // Set up recurring alarms
   chrome.alarms.create('tabmaster-stale-check', { periodInMinutes: 60 });
   chrome.alarms.create('tabmaster-activity-prune', { periodInMinutes: 30 });
+  chrome.alarms.create('tabmaster-memory-check', { periodInMinutes: 5 });
+  chrome.alarms.create('tabmaster-snooze-check', { periodInMinutes: 1 });
 
   console.log('[ForgeTabs] Installed & initialized.');
 });
@@ -129,6 +133,38 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     await pruneTabActivity();
   }
 
+  if (alarm.name === 'tabmaster-memory-check') {
+    const settings = await getSettings();
+    if (settings.autoPilotMemory) {
+      const memoryInfo = await chrome.system.memory.getInfo();
+      const availableMB = memoryInfo.availableCapacity / 1024 / 1024;
+      const thresholdMB = settings.autoPilotThreshold || 1024;
+      if (availableMB < thresholdMB) {
+        console.log(`[ForgeTabs] Low memory detected (${availableMB.toFixed(0)}MB < ${thresholdMB}MB). Auto-hibernating tabs...`);
+        const discarded = await hibernateTabs();
+        if (discarded > 0 && settings.notificationsEnabled) {
+           showNotification('🧠 Memory Optimized', `Auto-Pilot detected low memory and hibernated ${discarded} inactive tabs.`);
+        }
+      }
+    }
+  }
+
+  if (alarm.name === 'tabmaster-snooze-check') {
+    const snoozedTabs = await getSnoozedTabs();
+    const now = Date.now();
+    for (const tab of snoozedTabs) {
+      if (now >= tab.wakeupTime) {
+        await chrome.tabs.create({ url: tab.url, active: false });
+        await removeSnoozedTab(tab.id);
+        
+        const settings = await getSettings();
+        if (settings.notificationsEnabled) {
+          showNotification('⏰ Tab Woken Up', `Your snoozed tab "${tab.title || tab.url}" has been restored!`);
+        }
+      }
+    }
+  }
+
   if (alarm.name === 'tabmaster-stale-check') {
     const settings = await getSettings();
     if (settings.notificationsEnabled && settings.inactiveDays) {
@@ -175,6 +211,11 @@ async function handleMessage(message) {
       const tabs = await chrome.tabs.query({ currentWindow: true });
       const groups = await chrome.tabGroups.query({ windowId: tabs[0]?.windowId });
       return { tabCount: tabs.length, groupCount: groups.length };
+    }
+    case 'snooze-tab': {
+      const { url, title, wakeupTime } = payload;
+      await saveSnoozedTab(url, title, wakeupTime);
+      return { success: true };
     }
     default:
       return { error: 'Unknown action' };

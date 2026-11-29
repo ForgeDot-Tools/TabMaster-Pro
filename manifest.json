@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ForgeTabs - Tab Manager",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "Smart tab grouping, memory-saving hibernation, and seamless session management for power users. Take back control of your browser.",
   "author": "ForgeTabs",
 
@@ -36,7 +36,8 @@
     "alarms",
     "notifications",
     "contextMenus",
-    "scripting"
+    "scripting",
+    "system.memory"
   ],
 
   "host_permissions": [

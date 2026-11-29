@@ -227,6 +227,37 @@ function initCleanup() {
     showToast(`💤 Hibernated ${count} tab${count !== 1 ? 's' : ''}`, 'success');
   });
 
+  const snoozeBtn = document.getElementById('btn-snooze-tab');
+  const snoozeRow = document.getElementById('snooze-options-row');
+  
+  if (snoozeBtn) {
+    snoozeBtn.addEventListener('click', () => {
+      snoozeRow.style.display = snoozeRow.style.display === 'none' ? 'flex' : 'none';
+    });
+  }
+
+  if (snoozeRow) {
+    const doSnooze = async (msOffset) => {
+      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (tabs.length === 0) return;
+      const tab = tabs[0];
+      
+      const wakeupTime = Date.now() + msOffset;
+      await chrome.runtime.sendMessage({ 
+        action: 'snooze-tab', 
+        payload: { url: tab.url, title: tab.title, wakeupTime } 
+      });
+      showToast('⏰ Tab Snoozed', 'success');
+      snoozeRow.style.display = 'none';
+      setTimeout(() => chrome.tabs.remove(tab.id), 800);
+    };
+
+    document.getElementById('btn-snooze-1h')?.addEventListener('click', () => doSnooze(60 * 60 * 1000));
+    document.getElementById('btn-snooze-tomorrow')?.addEventListener('click', () => doSnooze(24 * 60 * 60 * 1000));
+    document.getElementById('btn-snooze-week')?.addEventListener('click', () => doSnooze(7 * 24 * 60 * 60 * 1000));
+    document.getElementById('btn-cancel-snooze')?.addEventListener('click', () => snoozeRow.style.display = 'none');
+  }
+
   document.getElementById('btn-close-others').addEventListener('click', async () => {
     if (!(await customConfirm('Close all tabs except the active one?', 'Close Other Tabs', 'Close Tabs', true))) return;
     const count = await closeOtherTabs(currentWindowId);
@@ -407,3 +438,15 @@ const GROUP_COLOR_MAP = {
 function getGroupColorHex(name) {
   return GROUP_COLOR_MAP[name] || '#8b949e';
 }
+
+  const supportBtn = document.getElementById('popup-support-btn');
+  if (supportBtn) {
+    supportBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      const version = chrome.runtime.getManifest().version;
+      const ua = navigator.userAgent;
+      const bodyText = `Hello ForgeTabs Support,\n\n[Please describe your issue or feedback here]\n\n---\n**Diagnostic Info (Please do not delete)**\nExtension Version: ${version}\nBrowser/OS: ${ua}\n`;
+      const formattedBody = bodyText.replace(/\r?\n/g, '\r\n');
+      chrome.tabs.create({ url: `mailto:support@forgedottools.com?subject=ForgeTabs%20Feedback&body=${encodeURIComponent(formattedBody)}` });
+    });
+  }

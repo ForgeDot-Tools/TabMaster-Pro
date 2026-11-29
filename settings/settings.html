@@ -14,7 +14,7 @@
       <img src="../icons/icon48.png" alt="ForgeTabs" class="sidebar-logo" />
       <div>
         <div class="sidebar-title">Forge<span class="gradient-text">Tabs</span></div>
-        <div class="sidebar-version" id="sidebar-version">v1.5.1</div>
+        <div class="sidebar-version" id="sidebar-version">v1.5.2</div>
       </div>
     </div>
 
@@ -435,6 +435,31 @@
     <!-- ── CLEANUP ───────────────────────────────────────── -->
     <section class="settings-section" id="section-cleanup">
       <div class="settings-group">
+        <div class="group-label">Auto-Pilot Memory Management</div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-name">Enable Auto-Pilot</div>
+            <div class="setting-desc">Automatically hibernate inactive tabs when available RAM drops below threshold</div>
+          </div>
+          <label class="toggle">
+            <input type="checkbox" id="setting-autoPilotMemory" />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-name">Memory Threshold</div>
+            <div class="setting-desc">Hibernate tabs when available memory drops below this amount</div>
+          </div>
+          <div class="number-input-wrap">
+            <input type="number" class="number-input" id="setting-autoPilotThreshold" min="512" max="16384" step="256" />
+            <span class="number-unit">MB</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-group">
         <div class="group-label">Inactive Tab Cleanup</div>
         <div class="setting-row">
           <div class="setting-info">
@@ -448,6 +473,15 @@
         </div>
       </div>
 
+      <div class="settings-group">
+        <div class="group-label">Snoozed Tabs</div>
+        <div class="setting-desc" style="margin-bottom: 16px;">
+          Tabs that are scheduled to magically wake up in the future.
+        </div>
+        <div id="snoozed-tabs-list" class="snoozed-tabs-list" style="display:flex; flex-direction:column; gap:8px;">
+          <div class="empty-state" style="padding:16px;">No tabs are currently snoozed.</div>
+        </div>
+      </div>
       <div class="settings-group">
         <div class="group-label">Quick Actions</div>
         <div class="quick-action-grid">
@@ -595,11 +629,11 @@
           
           <img src="../icons/icon48.png" alt="ForgeTabs" class="about-icon" style="margin: 0 0 16px 0; width: 64px; height: 64px;" />
           <div class="about-name" style="font-size: 24px;">ForgeTabs</div>
-          <div class="about-version" id="about-version" style="margin-bottom: 12px; font-size: 14px;">Version 1.5.1</div>
+          <div class="about-version" id="about-version" style="margin-bottom: 12px; font-size: 14px;">Version 1.5.2</div>
           <div class="about-desc" style="max-width: 400px; margin: 0 auto; font-size: 14px; line-height: 1.6;">Smart tab management for power users. Group, organize, clean up, and save your browsing sessions.</div>
           
           <div style="margin-top: 24px;">
-            <a href="mailto:support@forgedottools.zohodesk.in?subject=ForgeTabs%20Feedback" class="btn btn-secondary" style="text-decoration: none; display: inline-block;">Contact Support</a>
+            <a href="#" id="support-email-btn" class="btn btn-secondary" style="text-decoration: none; display: inline-block;">Contact Us</a>
           </div>
         </div>
       </div>

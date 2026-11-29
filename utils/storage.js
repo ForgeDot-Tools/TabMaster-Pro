@@ -24,6 +24,8 @@ export const DEFAULT_SETTINGS = {
   notificationsEnabled: true,
   groupCollapseAfterSwitch: false,
   sortGroupsAlphabetically: false,
+  autoPilotMemory: false,
+  autoPilotThreshold: 1024,
 };
 
 let memorySettings = null;
@@ -152,6 +154,24 @@ export async function updateTabActivity(tabId) {
   activityFlushTimeout = setTimeout(() => {
     chrome.storage.local.set({ tabActivity: memoryTabActivity });
   }, 10000); // Flush every 10 seconds max
+}
+
+// ─── Snoozed Tabs Management ──────────────────────────────────────────────── //
+
+export async function getSnoozedTabs() {
+  return new Promise(r => chrome.storage.local.get('snoozedTabs', res => r(res.snoozedTabs || [])));
+}
+
+export async function saveSnoozedTab(url, title, wakeupTime) {
+  const tabs = await getSnoozedTabs();
+  tabs.push({ id: Date.now() + Math.random().toString(), url, title, wakeupTime, createdAt: Date.now() });
+  await chrome.storage.local.set({ snoozedTabs: tabs });
+}
+
+export async function removeSnoozedTab(id) {
+  const tabs = await getSnoozedTabs();
+  const newTabs = tabs.filter(t => t.id !== id);
+  await chrome.storage.local.set({ snoozedTabs: newTabs });
 }
 
 /**
