@@ -164,7 +164,7 @@ export async function getSnoozedTabs() {
 
 export async function saveSnoozedTab(url, title, wakeupTime) {
   const tabs = await getSnoozedTabs();
-  tabs.push({ id: Date.now() + Math.random().toString(), url, title, wakeupTime, createdAt: Date.now() });
+  tabs.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, url, title, wakeupTime, createdAt: Date.now() });
   await chrome.storage.local.set({ snoozedTabs: tabs });
 }
 

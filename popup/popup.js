@@ -41,6 +41,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   initCleanup();
   initSessions();
   initHeader();
+  initSupportEmail();
 });
 
 // ─── Tab Navigation ────────────────────────────────────────
@@ -439,14 +440,15 @@ function getGroupColorHex(name) {
   return GROUP_COLOR_MAP[name] || '#8b949e';
 }
 
+function initSupportEmail() {
   const supportBtn = document.getElementById('popup-support-btn');
-  if (supportBtn) {
-    supportBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      const version = chrome.runtime.getManifest().version;
-      const ua = navigator.userAgent;
-      const bodyText = `Hello ForgeTabs Support,\n\n[Please describe your issue or feedback here]\n\n---\n**Diagnostic Info (Please do not delete)**\nExtension Version: ${version}\nBrowser/OS: ${ua}\n`;
-      const formattedBody = bodyText.replace(/\r?\n/g, '\r\n');
-      chrome.tabs.create({ url: `mailto:support@forgedottools.com?subject=ForgeTabs%20Feedback&body=${encodeURIComponent(formattedBody)}` });
-    });
-  }
+  if (!supportBtn) return;
+  supportBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    const version = chrome.runtime.getManifest().version;
+    const ua = navigator.userAgent;
+    const bodyText = `Hello ForgeTabs Support,\n\n[Please describe your issue or feedback here]\n\n---\n**Diagnostic Info (Please do not delete)**\nExtension Version: ${version}\nBrowser/OS: ${ua}\n`;
+    const formattedBody = bodyText.replace(/\r?\n/g, '\r\n');
+    chrome.tabs.create({ url: `mailto:support@forgedottools.com?subject=ForgeTabs%20Feedback&body=${encodeURIComponent(formattedBody)}` });
+  });
+}

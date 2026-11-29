@@ -2,7 +2,7 @@
  * ForgeTabs — Settings Page Logic
  */
 
-import { getSettings, saveSettings, getSessions, deleteSession, getStats } from '../utils/storage.js';
+import { getSettings, saveSettings, getSessions, deleteSession, getStats, getSnoozedTabs, removeSnoozedTab } from '../utils/storage.js';
 import {
   autoGroupByDomain, ungroupAllTabs, closeDuplicateTabs,
   closeInactiveTabs, hibernateTabs, BUILTIN_CATEGORIES, tabMatchesCategory
@@ -47,6 +47,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   initTabInsights();
   initUnifiedCategories();
   initGroupingWiring();
+  renderSnoozedTabs();
+
+  // Listen for snoozed-tabs changes from background
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.snoozedTabs) {
+      renderSnoozedTabs();
+    }
+  });
   
   if (document.querySelector('.nav-item.active[data-section="dashboard"]')) {
     const labels = SECTION_LABELS['dashboard'];
@@ -199,13 +207,7 @@ function initFormListeners() {
   });
 }
 
-async function markDirty() {
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes.snoozedTabs) {
-      renderSnoozedTabs();
-    }
-  });
-
+function markDirty() {
   isDirty = true;
   const saveBar = document.getElementById('save-bar');
   if (saveBar) saveBar.style.display = 'flex';
@@ -1673,6 +1675,42 @@ function openResetSettingsModal() {
     document.getElementById('save-bar').style.display = 'none';
     showToast('Settings reset', 'success');
     close();
+  });
+}
+
+// ─── Snoozed Tabs Renderer ──────────────────────────────────────────────── //
+async function renderSnoozedTabs() {
+  const container = document.getElementById('snoozed-tabs-list');
+  if (!container) return;
+
+  const tabs = await getSnoozedTabs();
+  if (tabs.length === 0) {
+    container.innerHTML = '<div class="empty-state" style="padding:16px;">No tabs are currently snoozed.</div>';
+    return;
+  }
+
+  container.innerHTML = tabs.map(tab => {
+    const wakeDate = new Date(tab.wakeupTime);
+    const formattedDate = wakeDate.toLocaleString(undefined, {
+      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
+    });
+    const title = tab.title || tab.url || 'Untitled Tab';
+    return `
+      <div class="snoozed-tab-item" style="display:flex; align-items:center; justify-content:space-between; padding:10px 12px; border-radius:8px; background:var(--card-bg, #1a1a2e); border:1px solid var(--border-color, #2a2a3e);">
+        <div style="flex:1; min-width:0;">
+          <div style="font-size:13px; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${title}</div>
+          <div style="font-size:11px; color:var(--text-muted, #8b949e); margin-top:2px;">⏰ Wakes up: ${formattedDate}</div>
+        </div>
+        <button class="btn btn-ghost snoozed-tab-cancel" data-id="${tab.id}" style="padding:4px 8px; font-size:11px; margin-left:8px;" title="Cancel snooze">✕</button>
+      </div>
+    `;
+  }).join('');
+
+  container.querySelectorAll('.snoozed-tab-cancel').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      await removeSnoozedTab(btn.dataset.id);
+      renderSnoozedTabs();
+    });
   });
 }
 

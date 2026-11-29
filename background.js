@@ -152,12 +152,12 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === 'tabmaster-snooze-check') {
     const snoozedTabs = await getSnoozedTabs();
     const now = Date.now();
+    const settings = await getSettings();
     for (const tab of snoozedTabs) {
       if (now >= tab.wakeupTime) {
         await chrome.tabs.create({ url: tab.url, active: false });
         await removeSnoozedTab(tab.id);
         
-        const settings = await getSettings();
         if (settings.notificationsEnabled) {
           showNotification('⏰ Tab Woken Up', `Your snoozed tab "${tab.title || tab.url}" has been restored!`);
         }
