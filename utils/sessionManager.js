@@ -9,8 +9,10 @@ import { saveSession, getSessions, deleteSession, markProgrammaticTabs, incremen
  * Save all current tabs in the window as a named session.
  */
 export async function saveCurrentSession(name, windowId) {
-  const tabs = await chrome.tabs.query({ windowId });
-  const groups = await chrome.tabGroups.query({ windowId });
+  const [tabs, groups] = await Promise.all([
+    chrome.tabs.query({ windowId }),
+    chrome.tabGroups.query({ windowId }),
+  ]);
 
   const groupMap = {};
   for (const g of groups) {
@@ -67,25 +69,18 @@ export async function restoreSession(sessionId, inNewWindow = true) {
     windowId = currentWindow.id;
   }
 
-  // Group tabs by their saved group
-  const groupTitleToId = {};
-  const tabsToCreate = [];
-
-  for (const tabData of session.tabs) {
-    tabsToCreate.push(tabData);
-  }
-
-  // Create all tabs first
-  const createdTabs = [];
-  for (const tabData of tabsToCreate) {
-    const tab = await chrome.tabs.create({
-      url: tabData.url,
-      windowId,
-      pinned: tabData.pinned,
-      active: false,
-    });
-    createdTabs.push({ tab, tabData });
-  }
+  // Create all tabs in parallel (Promise.all preserves array order)
+  const createdTabs = await Promise.all(
+    session.tabs.map(async (tabData) => {
+      const tab = await chrome.tabs.create({
+        url: tabData.url,
+        windowId,
+        pinned: tabData.pinned,
+        active: false,
+      });
+      return { tab, tabData };
+    })
+  );
 
   // Re-create groups
   const groupBuckets = {};

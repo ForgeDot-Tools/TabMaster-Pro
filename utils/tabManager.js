@@ -3,7 +3,7 @@
  * Core logic for grouping, cleanup, and tab operations.
  */
 
-import { getSettings, getTabActivity, markProgrammaticTabs, isTabManuallyGrouped, incrementStat, getHeuristicCache, setHeuristicCache } from './storage.js';
+import { getSettings, getTabActivity, markProgrammaticTabs, getManuallyGroupedTabSet, incrementStat, getHeuristicCache } from './storage.js';
 
 /** Chrome tab group colors */
 export const GROUP_COLORS = [
@@ -458,15 +458,21 @@ export const BUILTIN_CATEGORIES = [
 ];
 
 
+function parseTabUrl(tab) {
+  const rawUrl = tab.url || '';
+  const url = rawUrl.toLowerCase();
+  let hostname = '';
+  try { hostname = new URL(rawUrl).hostname.toLowerCase(); } catch {}
+  const baseDomain = hostname.split('.').slice(-2).join('.');
+  return { rawUrl, url, hostname, baseDomain };
+}
+
 /**
  * Returns the first matching BUILTIN_CATEGORY for a tab, or null.
  * Checks tab URL (full) and hostname against category patterns.
  */
-export function tabMatchesCategory(tab, category) {
-  const rawUrl   = tab.url || '';
-  const url      = rawUrl.toLowerCase();
-  const hostname = (() => { try { return new URL(rawUrl).hostname.toLowerCase(); } catch { return ''; } })();
-  const baseDomain = hostname.split('.').slice(-2).join('.');
+export function tabMatchesCategory(tab, category, parsed = null) {
+  const { rawUrl, url, hostname, baseDomain } = parsed || parseTabUrl(tab);
 
   return category.patterns.some((p) => {
     // Plain string (built-in patterns)
@@ -547,19 +553,20 @@ export async function autoGroupByDomain(windowId, forceReGroupAll = false) {
   const RESTRICTED = ['chrome://', 'chrome-extension://', 'edge://', 'about:', 'data:', 'javascript:'];
   const isGroupable = (url) => url && !RESTRICTED.some((p) => url.startsWith(p));
 
-  const allTabs = await chrome.tabs.query({ windowId });
+  const [allTabs, existingGroups] = await Promise.all([
+    chrome.tabs.query({ windowId }),
+    chrome.tabGroups.query({ windowId }),
+  ]);
   // If forceReGroupAll is false, only consider ungrouped tabs (t.groupId === -1)
   let tabs = allTabs.filter((t) => !t.pinned && isGroupable(t.url) && (forceReGroupAll || t.groupId === -1));
 
-  if (!forceReGroupAll) {
-    const filterResults = await Promise.all(tabs.map(async (t) => {
-      const isManual = await isTabManuallyGrouped(t.id);
-      return !isManual;
-    }));
-    tabs = tabs.filter((_, idx) => filterResults[idx]);
+  if (!forceReGroupAll && tabs.length > 0) {
+    const manualSet = await getManuallyGroupedTabSet();
+    tabs = tabs.filter((t) => !manualSet.has(t.id));
   }
 
-  const existingGroups = await chrome.tabGroups.query({ windowId });
+  const tabById = new Map(allTabs.map((t) => [t.id, t]));
+  const parsedTabById = new Map(tabs.map((t) => [t.id, parseTabUrl(t)]));
   const results = [];
 
   // ── Step 1: Category-based grouping (always runs) ───────────────
@@ -611,8 +618,7 @@ export async function autoGroupByDomain(windowId, forceReGroupAll = false) {
 
       for (const tab of tabs) {
         if (categoryMatchedTabIds.has(tab.id)) continue;
-        if (categoryMatchedTabIds.has(tab.id)) continue;
-        if (tabMatchesCategory(tab, effectiveCat)) {
+        if (tabMatchesCategory(tab, effectiveCat, parsedTabById.get(tab.id))) {
           if (!catTabMap[catId]) catTabMap[catId] = { label, color, tabIds: [] };
           catTabMap[catId].tabIds.push(tab.id);
           categoryMatchedTabIds.add(tab.id);
@@ -705,7 +711,7 @@ export async function autoGroupByDomain(windowId, forceReGroupAll = false) {
       try {
         const existing = existingGroups.find((g) => g.title === label);
         if (existing) {
-          const newCount = tabIds.filter(id => allTabs.find(t => t.id === id)?.groupId !== existing.id).length;
+          const newCount = tabIds.filter(id => tabById.get(id)?.groupId !== existing.id).length;
           await markProgrammaticTabs(tabIds);
           await chrome.tabs.group({ tabIds, groupId: existing.id });
           results.push({ groupId: existing.id, title: label, color, count: tabIds.length, newlyGroupedCount: newCount, source: 'category' });
@@ -781,7 +787,7 @@ export async function autoGroupByDomain(windowId, forceReGroupAll = false) {
     try {
       const existing = existingGroups.find((g) => g.title === label);
       if (existing) {
-        const newCount = tabIds.filter(id => allTabs.find(t => t.id === id)?.groupId !== existing.id).length;
+        const newCount = tabIds.filter(id => tabById.get(id)?.groupId !== existing.id).length;
         await markProgrammaticTabs(tabIds);
         await chrome.tabs.group({ tabIds, groupId: existing.id });
         results.push({ groupId: existing.id, title: label, color, count: tabIds.length, newlyGroupedCount: newCount, source: 'domain' });
@@ -821,8 +827,10 @@ export async function autoGroupByDomain(windowId, forceReGroupAll = false) {
 }
 
 async function sortTabsAndGroupsInWindow(windowId, settings) {
-  const tabs = await chrome.tabs.query({ windowId });
-  const groups = await chrome.tabGroups.query({ windowId });
+  const [tabs, groups] = await Promise.all([
+    chrome.tabs.query({ windowId }),
+    chrome.tabGroups.query({ windowId }),
+  ]);
   
   if (groups.length === 0 && tabs.length === 0) return;
 
@@ -965,16 +973,8 @@ export async function closeInactiveTabs(windowId, days) {
  */
 export async function hibernateTabs(windowId) {
   const tabs = await chrome.tabs.query({ windowId, active: false, pinned: false, discarded: false });
-  let count = 0;
-  for (const tab of tabs) {
-    try {
-      await chrome.tabs.discard(tab.id);
-      count++;
-    } catch {
-      // Some tabs cannot be discarded
-    }
-  }
-  return count;
+  const results = await Promise.allSettled(tabs.map((tab) => chrome.tabs.discard(tab.id)));
+  return results.filter((r) => r.status === 'fulfilled').length;
 }
 
 /**
@@ -1008,8 +1008,10 @@ export async function sortTabsInGroups(windowId) {
  * Get tab statistics for the current window.
  */
 export async function getTabStats(windowId) {
-  const tabs = await chrome.tabs.query({ windowId });
-  const groups = await chrome.tabGroups.query({ windowId });
+  const [tabs, groups] = await Promise.all([
+    chrome.tabs.query({ windowId }),
+    chrome.tabGroups.query({ windowId }),
+  ]);
 
   const domainCounts = {};
   let pinnedCount = 0;
@@ -1046,17 +1048,32 @@ export async function getTabStats(windowId) {
 /**
  * Get all tab groups in the current window with their tabs.
  */
-export async function getGroupsWithTabs(windowId) {
-  const groups = await chrome.tabGroups.query({ windowId });
-  const tabs = await chrome.tabs.query({ windowId });
+export async function getGroupsWithTabs(windowId, prefetchedTabs = null, prefetchedGroups = null) {
+  const [groups, tabs] = await Promise.all([
+    prefetchedGroups ? Promise.resolve(prefetchedGroups) : chrome.tabGroups.query({ windowId }),
+    prefetchedTabs ? Promise.resolve(prefetchedTabs) : chrome.tabs.query({ windowId }),
+  ]);
+
+  const tabsByGroup = new Map();
+  const ungrouped = [];
+  for (const tab of tabs) {
+    if (tab.groupId === -1) {
+      if (!tab.pinned) ungrouped.push(tab);
+    } else {
+      let arr = tabsByGroup.get(tab.groupId);
+      if (!arr) {
+        arr = [];
+        tabsByGroup.set(tab.groupId, arr);
+      }
+      arr.push(tab);
+    }
+  }
 
   const result = groups.map((group) => ({
     ...group,
-    tabs: tabs.filter((t) => t.groupId === group.id),
+    tabs: tabsByGroup.get(group.id) || [],
   }));
 
-  // Also include ungrouped tabs
-  const ungrouped = tabs.filter((t) => t.groupId === -1 && !t.pinned);
   if (ungrouped.length > 0) {
     result.push({ id: -1, title: 'Ungrouped', color: 'grey', tabs: ungrouped });
   }
@@ -1070,21 +1087,24 @@ export async function getGroupsWithTabs(windowId) {
  */
 export async function collapseAllExceptActive(windowId) {
   try {
-    // Find the currently active tab
-    const [activeTab] = await chrome.tabs.query({ windowId, active: true });
+    const [allTabs, groups] = await Promise.all([
+      chrome.tabs.query({ windowId }),
+      chrome.tabGroups.query({ windowId }),
+    ]);
+
+    const activeTab = allTabs.find((t) => t.active);
     const activeGroupId = activeTab?.groupId ?? -1; // -1 means ungrouped
 
     // Build a set of group IDs that contain at least one audible (media-playing) tab.
     // Those groups must NEVER be collapsed even if they are not active.
-    const allTabs = await chrome.tabs.query({ windowId });
-    const audibleGroupIds = new Set(
-      allTabs
-        .filter((t) => t.audible && t.groupId !== chrome.tabGroups?.TAB_GROUP_ID_NONE && t.groupId > 0)
-        .map((t) => t.groupId)
-    );
+    const audibleGroupIds = new Set();
+    for (const t of allTabs) {
+      if (t.audible && t.groupId !== chrome.tabGroups?.TAB_GROUP_ID_NONE && t.groupId > 0) {
+        audibleGroupIds.add(t.groupId);
+      }
+    }
 
-    const groups = await chrome.tabGroups.query({ windowId });
-
+    const updates = [];
     for (const group of groups) {
       const isActive  = group.id === activeGroupId;
       const hasMedia  = audibleGroupIds.has(group.id);
@@ -1093,8 +1113,11 @@ export async function collapseAllExceptActive(windowId) {
 
       // Only call update if the collapsed state actually needs to change
       if (group.collapsed !== shouldCollapse) {
-        await chrome.tabGroups.update(group.id, { collapsed: shouldCollapse });
+        updates.push(chrome.tabGroups.update(group.id, { collapsed: shouldCollapse }));
       }
+    }
+    if (updates.length > 0) {
+      await Promise.allSettled(updates);
     }
   } catch (e) {
     // Non-fatal — grouping already succeeded, collapsing is best-effort

@@ -3,7 +3,7 @@
  * Handles tab events, alarms, context menus, and auto-grouping.
  */
 
-import { getSettings, updateTabActivity, pruneTabActivity, popProgrammaticTab, markTabAsManuallyGrouped, forgetManuallyGroupedTab, getSnoozedTabs, removeSnoozedTab, saveSnoozedTab } from './utils/storage.js';
+import { getSettings, getTabActivity, updateTabActivity, pruneTabActivity, popProgrammaticTab, markTabAsManuallyGrouped, forgetManuallyGroupedTab, getSnoozedTabs, removeSnoozedTab, saveSnoozedTab } from './utils/storage.js';
 import { autoGroupByDomain, getDomain, collapseAllExceptActive, hibernateTabs } from './utils/tabManager.js';
 import { saveCurrentSession } from './utils/sessionManager.js';
 
@@ -61,62 +61,60 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 // Cooldown timestamp so the tab-limit notification fires at most once per minute
 let tabLimitLastWarnAt = 0;
 
-chrome.tabs.onActivated.addListener(async ({ tabId }) => {
+chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
   await updateTabActivity(tabId);
 
   // Check tab limit warning — only count UNGROUPED tabs.
   // Tabs already in a group are organized; including them creates false alarms.
   const settings = await getSettings();
   if (settings.notificationsEnabled && settings.tabLimitWarning) {
-    const win = await chrome.windows.getLastFocused({ populate: true });
-    if (win?.tabs) {
-      const ungrouped = win.tabs.filter((t) => t.groupId === -1 && !t.pinned);
-      if (ungrouped.length >= settings.tabLimitWarning) {
-        // Cooldown: don't fire more than once per minute to avoid spam on rapid switching
-        const now = Date.now();
-        const lastWarn = tabLimitLastWarnAt;
-        if (now - lastWarn >= 60_000) {
-          tabLimitLastWarnAt = now;
-          showNotification(
-            '⚠️ Tab Limit Reached',
-            `You have ${ungrouped.length} ungrouped tabs open (${win.tabs.length} total). Consider grouping or cleaning up!`
-          );
-        }
+    const tabs = await chrome.tabs.query({ windowId });
+    const ungroupedCount = tabs.filter((t) => t.groupId === -1 && !t.pinned).length;
+    if (ungroupedCount >= settings.tabLimitWarning) {
+      // Cooldown: don't fire more than once per minute to avoid spam on rapid switching
+      const now = Date.now();
+      if (now - tabLimitLastWarnAt >= 60_000) {
+        tabLimitLastWarnAt = now;
+        showNotification(
+          '⚠️ Tab Limit Reached',
+          `You have ${ungroupedCount} ungrouped tabs open (${tabs.length} total). Consider grouping or cleaning up!`
+        );
       }
     }
   }
 });
 
-chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+// Per-window debounce timers for auto-grouping on tab load
+const autoGroupTimers = new Map();
+
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  // Track manual tab grouping changes (e.g. dragging a tab)
+  if ('groupId' in changeInfo) {
+    const isProgrammatic = await popProgrammaticTab(tabId);
+    if (!isProgrammatic) {
+      await markTabAsManuallyGrouped(tabId);
+    }
+  }
+
   if (changeInfo.status === 'complete') {
     await updateTabActivity(tabId);
 
     // Auto-group if setting enabled
     const settings = await getSettings();
     if (settings.autoGroup) {
-      const tab = await chrome.tabs.get(tabId);
-      const domain = getDomain(tab.url);
-      if (domain && !settings.excludedDomains?.includes(domain)) {
-        // Only trigger if this tab isn't already in a group (newly opened)
-        if (tab.groupId === -1) {
-          setTimeout(async () => {
-            await autoGroupByDomain(tab.windowId, false);
-            // Keep the user's current group expanded — collapse everything else
-            await collapseAllExceptActive(tab.windowId);
-          }, 1500);
+      const targetTab = tab || await chrome.tabs.get(tabId);
+      const domain = getDomain(targetTab.url);
+      if (domain && !settings.excludedDomains?.includes(domain) && targetTab.groupId === -1) {
+        const winId = targetTab.windowId;
+        if (autoGroupTimers.has(winId)) {
+          clearTimeout(autoGroupTimers.get(winId));
         }
+        autoGroupTimers.set(winId, setTimeout(async () => {
+          autoGroupTimers.delete(winId);
+          await autoGroupByDomain(winId, false);
+          await collapseAllExceptActive(winId);
+        }, 1500));
       }
-    }
-  }
-});
-
-// Track manual tab grouping changes (e.g. dragging a tab)
-chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
-  if ('groupId' in changeInfo) {
-    const isProgrammatic = await popProgrammaticTab(tabId);
-    if (!isProgrammatic) {
-      // User manually changed the group (dragged tab in/out)!
-      await markTabAsManuallyGrouped(tabId);
     }
   }
 });
@@ -151,16 +149,19 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 
   if (alarm.name === 'tabmaster-snooze-check') {
     const snoozedTabs = await getSnoozedTabs();
+    if (snoozedTabs.length === 0) return;
+
     const now = Date.now();
+    const dueTabs = snoozedTabs.filter((tab) => now >= tab.wakeupTime);
+    if (dueTabs.length === 0) return;
+
     const settings = await getSettings();
-    for (const tab of snoozedTabs) {
-      if (now >= tab.wakeupTime) {
-        await chrome.tabs.create({ url: tab.url, active: false });
-        await removeSnoozedTab(tab.id);
-        
-        if (settings.notificationsEnabled) {
-          showNotification('⏰ Tab Woken Up', `Your snoozed tab "${tab.title || tab.url}" has been restored!`);
-        }
+    for (const tab of dueTabs) {
+      await chrome.tabs.create({ url: tab.url, active: false });
+      await removeSnoozedTab(tab.id);
+
+      if (settings.notificationsEnabled) {
+        showNotification('⏰ Tab Woken Up', `Your snoozed tab "${tab.title || tab.url}" has been restored!`);
       }
     }
   }
@@ -169,12 +170,12 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     const settings = await getSettings();
     if (settings.notificationsEnabled && settings.inactiveDays) {
       const cutoff = Date.now() - settings.inactiveDays * 24 * 60 * 60 * 1000;
-      const { tabActivity } = await new Promise((r) =>
-        chrome.storage.local.get('tabActivity', r)
-      );
+      const [tabActivity, tabs] = await Promise.all([
+        getTabActivity(),
+        chrome.tabs.query({ active: false, pinned: false }),
+      ]);
       if (!tabActivity) return;
 
-      const tabs = await chrome.tabs.query({ active: false, pinned: false });
       let staleCount = 0;
       for (const tab of tabs) {
         const lastActive = tabActivity[tab.id] || tab.lastAccessed || 0;

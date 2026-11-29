@@ -20,9 +20,21 @@ let settings = {};
 
 // ─── Init ─────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', async () => {
-  const win = await chrome.windows.getCurrent();
+  // Attach all UI listeners immediately so controls are responsive on first paint
+  initTabNav();
+  initGroupControls();
+  initCleanup();
+  initSessions();
+  initHeader();
+  initSupportEmail();
+
+  // Fetch window and settings in parallel
+  const [win, loadedSettings] = await Promise.all([
+    chrome.windows.getCurrent(),
+    getSettings(),
+  ]);
   currentWindowId = win?.id;
-  settings = await getSettings();
+  settings = loadedSettings;
 
   const theme = settings.theme || 'dark';
   if (theme === 'system') {
@@ -32,16 +44,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.documentElement.setAttribute('data-theme', theme);
   }
 
-  await refreshTabCount();
-  await renderGroups();
-  await renderStats();
+  const inactiveDesc = document.getElementById('inactive-desc');
+  if (inactiveDesc) {
+    inactiveDesc.textContent = `Not visited in ${settings.inactiveDays || 7} days`;
+  }
 
-  initTabNav();
-  initGroupControls();
-  initCleanup();
-  initSessions();
-  initHeader();
-  initSupportEmail();
+  // Single parallel query for the visible default tab (Groups) + header tab count
+  const [tabs, groups] = await Promise.all([
+    chrome.tabs.query({ windowId: currentWindowId }),
+    chrome.tabGroups.query({ windowId: currentWindowId }),
+  ]);
+
+  refreshTabCount(tabs);
+  renderGroups(tabs, groups);
 });
 
 // ─── Tab Navigation ────────────────────────────────────────
@@ -71,8 +86,8 @@ function initHeader() {
 }
 
 // ─── Tab Count ─────────────────────────────────────────────
-async function refreshTabCount() {
-  const tabs = await chrome.tabs.query({ currentWindow: true });
+async function refreshTabCount(prefetchedTabs = null) {
+  const tabs = prefetchedTabs || await chrome.tabs.query({ windowId: currentWindowId });
   const el = document.getElementById('tab-count');
   if (el) {
     el.textContent = `${tabs.length} tab${tabs.length !== 1 ? 's' : ''} open`;
@@ -138,10 +153,10 @@ function initGroupControls() {
   });
 }
 
-async function renderGroups() {
+async function renderGroups(prefetchedTabs = null, prefetchedGroups = null) {
   const container = document.getElementById('groups-list');
   const empty = document.getElementById('groups-empty');
-  const groups = await getGroupsWithTabs(currentWindowId);
+  const groups = await getGroupsWithTabs(currentWindowId, prefetchedTabs, prefetchedGroups);
 
   const realGroups = groups.filter((g) => g.id !== -1);
 
@@ -269,8 +284,6 @@ function initCleanup() {
 
 // ─── Sessions Panel ────────────────────────────────────────
 function initSessions() {
-  renderSessions();
-
   document.getElementById('btn-save-session').addEventListener('click', () => {
     const row = document.getElementById('session-name-row');
     row.style.display = 'flex';

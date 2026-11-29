@@ -256,16 +256,23 @@ export async function markTabAsManuallyGrouped(tabId) {
 }
 
 /**
- * Check if a tab was manually modified by the user.
+ * Get a Set of all tab IDs manually modified by the user (single storage read).
  */
-export async function isTabManuallyGrouped(tabId) {
+export async function getManuallyGroupedTabSet() {
   const store = chrome.storage.session || chrome.storage.local;
   return new Promise((resolve) => {
     store.get('manuallyGroupedTabIds', (res) => {
-      const current = res.manuallyGroupedTabIds || [];
-      resolve(current.includes(tabId));
+      resolve(new Set(res.manuallyGroupedTabIds || []));
     });
   });
+}
+
+/**
+ * Check if a tab was manually modified by the user.
+ */
+export async function isTabManuallyGrouped(tabId) {
+  const set = await getManuallyGroupedTabSet();
+  return set.has(tabId);
 }
 
 /**
