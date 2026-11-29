@@ -37,6 +37,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   currentSettings = await getSettings();
   populateSettings(currentSettings);
+  initSupportEmail();
   initNavigation();
   initFormListeners();
   initSaveBar();
@@ -102,6 +103,10 @@ function populateSettings(s) {
   // Number inputs
   setNumber('setting-tabLimitWarning', s.tabLimitWarning);
   setNumber('setting-inactiveDays', s.inactiveDays);
+  setNumber('setting-autoPilotThreshold', s.autoPilotThreshold);
+
+  // Auto pilot memory
+  setToggle('setting-autoPilotMemory', s.autoPilotMemory);
 
   // Tags Arrays
   sdDomPatterns = [...(s.subdomainDomains || [])];
@@ -140,8 +145,10 @@ function collectSettings() {
     groupCollapseAfterSwitch: getToggle('setting-groupCollapseAfterSwitch'),
     autoSaveSession: getToggle('setting-autoSaveSession'),
     notificationsEnabled: getToggle('setting-notificationsEnabled'),
+    autoPilotMemory: getToggle('setting-autoPilotMemory'),
     tabLimitWarning: parseInt(document.getElementById('setting-tabLimitWarning')?.value || '20'),
     inactiveDays: parseInt(document.getElementById('setting-inactiveDays')?.value || '7'),
+    autoPilotThreshold: parseInt(document.getElementById('setting-autoPilotThreshold')?.value || '1024'),
     subdomainDomains: [...sdDomPatterns],
     excludedDomains: [...excDomPatterns],
     categoryOverrides: collectCategoryOverrides(),
@@ -192,7 +199,13 @@ function initFormListeners() {
   });
 }
 
-function markDirty() {
+async function markDirty() {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.snoozedTabs) {
+      renderSnoozedTabs();
+    }
+  });
+
   isDirty = true;
   const saveBar = document.getElementById('save-bar');
   if (saveBar) saveBar.style.display = 'flex';
@@ -1660,5 +1673,20 @@ function openResetSettingsModal() {
     document.getElementById('save-bar').style.display = 'none';
     showToast('Settings reset', 'success');
     close();
+  });
+}
+
+// ─── Support Email Generator ────────────────────────────────────────────── //
+function initSupportEmail() {
+  const btn = document.getElementById('support-email-btn');
+  if (!btn) return;
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    const version = chrome.runtime.getManifest().version;
+    const ua = navigator.userAgent;
+    const bodyText = `Hello ForgeTabs Support,\n\n[Please describe your issue or feedback here]\n\n---\n**Diagnostic Info (Please do not delete)**\nExtension Version: ${version}\nBrowser/OS: ${ua}\n`;
+    // Some email clients require \r\n (CRLF) for proper line breaks instead of just \n
+    const formattedBody = bodyText.replace(/\r?\n/g, '\r\n');
+    window.location.href = `mailto:support@forgedottools.com?subject=ForgeTabs%20Feedback&body=${encodeURIComponent(formattedBody)}`;
   });
 }
