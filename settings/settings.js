@@ -2,7 +2,10 @@
  * ForgeTabs — Settings Page Logic
  */
 
-import { getSettings, saveSettings, getSessions, deleteSession, getStats, getSnoozedTabs, removeSnoozedTab } from '../utils/storage.js';
+import {
+  getSettings, saveSettings, getSessions, deleteSession, getStats,
+  getSnoozedTabs, removeSnoozedTab, getSyncStatus, syncPushAll, syncPullAll
+} from '../utils/storage.js';
 import {
   autoGroupByDomain, ungroupAllTabs, closeDuplicateTabs,
   closeInactiveTabs, hibernateTabs, BUILTIN_CATEGORIES, tabMatchesCategory
@@ -47,6 +50,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   initTabInsights();
   initUnifiedCategories();
   initGroupingWiring();
+  initV2Settings();
   renderSnoozedTabs();
 
   // Listen for snoozed-tabs changes from background
@@ -113,15 +117,19 @@ function populateSettings(s) {
   setNumber('setting-inactiveDays', s.inactiveDays);
   setNumber('setting-autoPilotThreshold', s.autoPilotThreshold);
 
-  // Auto pilot memory
+  // Auto pilot memory & hibernation
   setToggle('setting-autoPilotMemory', s.autoPilotMemory);
+  setToggle('setting-hibernateExcludeAudible', s.hibernateExcludeAudible !== false);
+  setToggle('setting-syncEnabled', s.syncEnabled);
 
   // Tags Arrays
   sdDomPatterns = [...(s.subdomainDomains || [])];
   excDomPatterns = [...(s.excludedDomains || [])];
+  hibernateAllowlistPatterns = [...(s.hibernateAllowlist || [])];
   
   if (typeof renderSdTagList === 'function') renderSdTagList();
   if (typeof renderExcTagList === 'function') renderExcTagList();
+  if (typeof renderHibernateAllowlist === 'function') renderHibernateAllowlist();
   if (typeof syncSubdomainChildVisibility === 'function') syncSubdomainChildVisibility();
 }
 
@@ -154,11 +162,14 @@ function collectSettings() {
     autoSaveSession: getToggle('setting-autoSaveSession'),
     notificationsEnabled: getToggle('setting-notificationsEnabled'),
     autoPilotMemory: getToggle('setting-autoPilotMemory'),
+    hibernateExcludeAudible: getToggle('setting-hibernateExcludeAudible'),
+    syncEnabled: getToggle('setting-syncEnabled'),
     tabLimitWarning: parseInt(document.getElementById('setting-tabLimitWarning')?.value || '20'),
     inactiveDays: parseInt(document.getElementById('setting-inactiveDays')?.value || '7'),
     autoPilotThreshold: parseInt(document.getElementById('setting-autoPilotThreshold')?.value || '1024'),
     subdomainDomains: [...sdDomPatterns],
     excludedDomains: [...excDomPatterns],
+    hibernateAllowlist: [...hibernateAllowlistPatterns],
     categoryOverrides: collectCategoryOverrides(),
     customCategories: collectCustomCategories(),
     categoryOrder: [...localCategoryOrder],
@@ -1727,4 +1738,89 @@ function initSupportEmail() {
     const formattedBody = bodyText.replace(/\r?\n/g, '\r\n');
     window.location.href = `mailto:support@forgedottools.com?subject=ForgeTabs%20Feedback&body=${encodeURIComponent(formattedBody)}`;
   });
+}
+
+// ─── v2.0.0 Settings (Hibernate Allowlist, Cloud Sync, Shortcuts) ───────── //
+let hibernateAllowlistPatterns = [];
+
+function renderHibernateAllowlist() {
+  const container = document.getElementById('hibernate-allowlist-tags');
+  if (!container) return;
+  container.innerHTML = hibernateAllowlistPatterns.map((domain, idx) => `
+    <span class="tag-pill" style="display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:16px; background:var(--bg-card, rgba(255,255,255,0.08)); border:1px solid var(--border); font-size:12px;">
+      <span>${domain}</span>
+      <button type="button" class="tag-remove-btn" data-idx="${idx}" style="background:none; border:none; color:var(--text-muted); cursor:pointer; font-size:12px;">✕</button>
+    </span>
+  `).join('');
+
+  container.querySelectorAll('.tag-remove-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      hibernateAllowlistPatterns.splice(parseInt(btn.dataset.idx, 10), 1);
+      renderHibernateAllowlist();
+      markDirty();
+    });
+  });
+}
+
+async function refreshSyncQuota() {
+  const el = document.getElementById('sync-quota-text');
+  if (!el) return;
+  const status = await getSyncStatus();
+  if (!status.available) {
+    el.textContent = 'Unavailable in this browser';
+    return;
+  }
+  const kb = (status.bytesInUse / 1024).toFixed(1);
+  el.textContent = `${kb} KB / 100 KB`;
+}
+
+function initV2Settings() {
+  const allowInput = document.getElementById('hibernate-allowlist-input');
+  const allowBtn = document.getElementById('btn-add-hibernate-allow');
+  const addDomain = () => {
+    const val = allowInput?.value.trim().toLowerCase();
+    if (!val) return;
+    if (!hibernateAllowlistPatterns.includes(val)) {
+      hibernateAllowlistPatterns.push(val);
+      renderHibernateAllowlist();
+      markDirty();
+    }
+    if (allowInput) allowInput.value = '';
+  };
+
+  allowBtn?.addEventListener('click', addDomain);
+  allowInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      addDomain();
+    }
+  });
+
+  document.getElementById('btn-sync-push')?.addEventListener('click', async () => {
+    try {
+      await syncPushAll();
+      await refreshSyncQuota();
+      showToast('✅ Pushed settings & sessions to Chrome Sync', 'success');
+    } catch (err) {
+      showToast(`❌ Sync failed: ${err.message}`, 'error');
+    }
+  });
+
+  document.getElementById('btn-sync-pull')?.addEventListener('click', async () => {
+    try {
+      await syncPullAll();
+      currentSettings = await getSettings();
+      populateSettings(currentSettings);
+      await refreshSyncQuota();
+      showToast('✅ Pulled latest data from Chrome Sync', 'success');
+    } catch (err) {
+      showToast(`❌ Pull failed: ${err.message}`, 'error');
+    }
+  });
+
+  document.getElementById('btn-open-shortcuts')?.addEventListener('click', () => {
+    chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
+  });
+
+  refreshSyncQuota();
 }

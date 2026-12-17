@@ -26,11 +26,15 @@ export const DEFAULT_SETTINGS = {
   sortGroupsAlphabetically: false,
   autoPilotMemory: false,
   autoPilotThreshold: 1024,
+  syncEnabled: false,
+  hibernateAllowlist: [],
+  hibernateExcludeAudible: true,
+  activeWorkspaceId: null,
 };
 
 let memorySettings = null;
 
-// Keep memory caches in sync across contexts (background, popup, settings)
+// Keep memory caches in sync across contexts (background, popup, sidepanel, settings)
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local') {
     if (changes.settings) {
@@ -39,6 +43,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
     if (changes.tabActivity) {
       memoryTabActivity = changes.tabActivity.newValue || {};
     }
+  } else if (area === 'sync' && changes.settings?.newValue && memorySettings?.syncEnabled) {
+    memorySettings = { ...DEFAULT_SETTINGS, ...changes.settings.newValue };
+    chrome.storage.local.set({ settings: memorySettings });
   }
 });
 
@@ -84,14 +91,21 @@ export async function getSettings() {
 }
 
 /**
- * Save settings (merges with existing).
+ * Save settings (merges with existing). Mirrors to sync if syncEnabled is true.
  */
 export async function saveSettings(partial) {
   const current = await getSettings();
   const merged = { ...current, ...partial };
-  return new Promise((resolve) => {
+  await new Promise((resolve) => {
     chrome.storage.local.set({ settings: merged }, resolve);
   });
+  if (merged.syncEnabled && chrome.storage.sync) {
+    try {
+      await syncWrite('settings', merged);
+    } catch (e) {
+      console.warn('[ForgeTabs] Sync settings failed, saved locally:', e);
+    }
+  }
 }
 
 /**
@@ -344,4 +358,185 @@ export async function incrementStat(key, amount = 1) {
   return new Promise((resolve) => {
     chrome.storage.local.set({ extensionStats: stats }, resolve);
   });
+}
+
+// ─── Workspaces Management ───────────────────────────────────────────────────
+
+/**
+ * Get all saved workspaces.
+ */
+export async function getWorkspaces() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get('workspaces', (result) => {
+      resolve(result.workspaces || []);
+    });
+  });
+}
+
+/**
+ * Save or update a workspace by id.
+ */
+export async function saveWorkspace(workspace) {
+  const workspaces = await getWorkspaces();
+  const idx = workspaces.findIndex((w) => w.id === workspace.id);
+  if (idx !== -1) {
+    workspaces[idx] = workspace;
+  } else {
+    workspaces.unshift(workspace);
+  }
+  await new Promise((resolve) => {
+    chrome.storage.local.set({ workspaces }, resolve);
+  });
+  const settings = await getSettings();
+  if (settings.syncEnabled && chrome.storage.sync) {
+    try {
+      await syncWrite('workspaces', workspaces);
+    } catch (e) {
+      console.warn('[ForgeTabs] Sync workspaces failed:', e);
+    }
+  }
+  return workspace;
+}
+
+/**
+ * Delete a workspace by id.
+ */
+export async function deleteWorkspace(id) {
+  const workspaces = await getWorkspaces();
+  const filtered = workspaces.filter((w) => w.id !== id);
+  await new Promise((resolve) => {
+    chrome.storage.local.set({ workspaces: filtered }, resolve);
+  });
+  const settings = await getSettings();
+  if (settings.activeWorkspaceId === id) {
+    await saveSettings({ activeWorkspaceId: null });
+  }
+  if (settings.syncEnabled && chrome.storage.sync) {
+    try {
+      await syncWrite('workspaces', filtered);
+    } catch (e) {
+      console.warn('[ForgeTabs] Sync workspaces delete failed:', e);
+    }
+  }
+}
+
+// ─── Cross-Device Sync (chrome.storage.sync with chunking) ────────────────────
+
+const SYNC_CHUNK_SIZE = 7000; // Stay safely under Chrome's 8,192 byte per-item limit
+const SYNC_QUOTA_BYTES = 102400; // 100 KB total sync quota
+
+/**
+ * Write a JSON-serializable value to chrome.storage.sync, chunking if > 7KB.
+ */
+export async function syncWrite(key, value) {
+  if (!chrome.storage.sync) throw new Error('chrome.storage.sync unavailable');
+  const raw = JSON.stringify(value);
+  const metaKey = `${key}__chunks`;
+
+  if (raw.length <= SYNC_CHUNK_SIZE) {
+    // Clean up any prior chunks if it now fits in a single item
+    await new Promise((resolve, reject) => {
+      chrome.storage.sync.set({ [key]: value, [metaKey]: 0 }, () => {
+        if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+        else resolve();
+      });
+    });
+    return;
+  }
+
+  const chunkCount = Math.ceil(raw.length / SYNC_CHUNK_SIZE);
+  const payload = { [metaKey]: chunkCount };
+  for (let i = 0; i < chunkCount; i++) {
+    payload[`${key}__chunk_${i}`] = raw.slice(i * SYNC_CHUNK_SIZE, (i + 1) * SYNC_CHUNK_SIZE);
+  }
+  await new Promise((resolve, reject) => {
+    chrome.storage.sync.set(payload, () => {
+      if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+      else resolve();
+    });
+  });
+}
+
+/**
+ * Read a value from chrome.storage.sync, reassembling chunks if needed.
+ */
+export async function syncRead(key) {
+  if (!chrome.storage.sync) return null;
+  const metaKey = `${key}__chunks`;
+  const meta = await new Promise((resolve) => {
+    chrome.storage.sync.get([key, metaKey], resolve);
+  });
+  const chunkCount = meta[metaKey] || 0;
+  if (chunkCount === 0) {
+    return meta[key] ?? null;
+  }
+  const chunkKeys = Array.from({ length: chunkCount }, (_, i) => `${key}__chunk_${i}`);
+  const chunks = await new Promise((resolve) => {
+    chrome.storage.sync.get(chunkKeys, resolve);
+  });
+  let raw = '';
+  for (const ck of chunkKeys) {
+    if (typeof chunks[ck] !== 'string') return null;
+    raw += chunks[ck];
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Get current sync status & quota usage.
+ */
+export async function getSyncStatus() {
+  const settings = await getSettings();
+  if (!chrome.storage.sync) {
+    return { enabled: !!settings.syncEnabled, available: false, bytesInUse: 0, quotaBytes: SYNC_QUOTA_BYTES };
+  }
+  const bytesInUse = await new Promise((resolve) => {
+    if (typeof chrome.storage.sync.getBytesInUse === 'function') {
+      chrome.storage.sync.getBytesInUse(null, (b) => resolve(b || 0));
+    } else {
+      resolve(0);
+    }
+  });
+  return { enabled: !!settings.syncEnabled, available: true, bytesInUse, quotaBytes: SYNC_QUOTA_BYTES };
+}
+
+/**
+ * Push local settings, sessions, and workspaces to chrome.storage.sync.
+ */
+export async function syncPushAll() {
+  const [settings, sessions, workspaces] = await Promise.all([
+    getSettings(),
+    getSessions(),
+    getWorkspaces(),
+  ]);
+  await syncWrite('settings', settings);
+  await syncWrite('workspaces', workspaces);
+  await syncWrite('sessions', sessions);
+  return getSyncStatus();
+}
+
+/**
+ * Pull settings, sessions, and workspaces from chrome.storage.sync to local.
+ */
+export async function syncPullAll() {
+  const [remoteSettings, remoteWorkspaces, remoteSessions] = await Promise.all([
+    syncRead('settings'),
+    syncRead('workspaces'),
+    syncRead('sessions'),
+  ]);
+  const updates = {};
+  if (remoteSettings) {
+    memorySettings = { ...DEFAULT_SETTINGS, ...remoteSettings, syncEnabled: true };
+    updates.settings = memorySettings;
+  }
+  if (Array.isArray(remoteWorkspaces)) updates.workspaces = remoteWorkspaces;
+  if (Array.isArray(remoteSessions)) updates.sessions = remoteSessions;
+  if (Object.keys(updates).length > 0) {
+    await new Promise((resolve) => chrome.storage.local.set(updates, resolve));
+  }
+  return updates;
 }

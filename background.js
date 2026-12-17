@@ -23,6 +23,11 @@ chrome.runtime.onInstalled.addListener(async () => {
       contexts: ['action'],
     });
     chrome.contextMenus.create({
+      id: 'tabmaster-open-sidepanel',
+      title: 'ForgeTabs: Open Side Panel',
+      contexts: ['action'],
+    });
+    chrome.contextMenus.create({
       id: 'tabmaster-settings',
       title: 'ForgeTabs: Open settings',
       contexts: ['action'],
@@ -50,9 +55,53 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       await saveCurrentSession(`Auto-save ${new Date().toLocaleString()}`, windowId);
       showNotification('Session Saved', 'Your current tabs have been saved as a session.');
       break;
+    case 'tabmaster-open-sidepanel':
+      if (chrome.sidePanel && windowId) {
+        await chrome.sidePanel.open({ windowId });
+      }
+      break;
     case 'tabmaster-settings':
       chrome.runtime.openOptionsPage();
       break;
+  }
+});
+
+// ─── Keyboard Shortcuts (chrome.commands) ───────────────────────────────────
+
+chrome.commands?.onCommand.addListener(async (command) => {
+  const win = await chrome.windows.getLastFocused();
+  const windowId = win?.id;
+  if (!windowId) return;
+
+  const settings = await getSettings();
+
+  switch (command) {
+    case 'auto-group-tabs': {
+      const results = await autoGroupByDomain(windowId, true);
+      if (settings.notificationsEnabled) {
+        showNotification('🗂️ Tabs Grouped', `Organized into ${results.length} group(s).`);
+      }
+      break;
+    }
+    case 'hibernate-tabs': {
+      const count = await hibernateTabs(windowId);
+      if (settings.notificationsEnabled) {
+        showNotification('💤 Tabs Hibernated', `Hibernated ${count} inactive tab(s) to free memory.`);
+      }
+      break;
+    }
+    case 'snooze-active-tab': {
+      const [activeTab] = await chrome.tabs.query({ windowId, active: true });
+      if (activeTab && activeTab.url && !activeTab.url.startsWith('chrome://')) {
+        const wakeupTime = Date.now() + 60 * 60 * 1000; // 1 hour default
+        await saveSnoozedTab(activeTab.url, activeTab.title, wakeupTime);
+        await chrome.tabs.remove(activeTab.id);
+        if (settings.notificationsEnabled) {
+          showNotification('⏰ Tab Snoozed (1h)', `"${activeTab.title || activeTab.url}" will reopen in 1 hour.`);
+        }
+      }
+      break;
+    }
   }
 });
 
@@ -216,6 +265,13 @@ async function handleMessage(message) {
     case 'snooze-tab': {
       const { url, title, wakeupTime } = payload;
       await saveSnoozedTab(url, title, wakeupTime);
+      return { success: true };
+    }
+    case 'open-sidepanel': {
+      const win = await chrome.windows.getLastFocused();
+      if (chrome.sidePanel && win?.id) {
+        await chrome.sidePanel.open({ windowId: win.id });
+      }
       return { success: true };
     }
     default:

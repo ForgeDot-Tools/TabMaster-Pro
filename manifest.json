@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "ForgeTabs - Tab Manager",
-  "version": "1.5.2",
-  "description": "Smart tab grouping, memory-saving hibernation, and seamless session management for power users. Take back control of your browser.",
+  "version": "2.0.0",
+  "description": "Smart tab grouping, workspaces, fuzzy tab search, memory-saving hibernation, and seamless session management for power users.",
   "author": "ForgeTabs",
 
   "icons": {
@@ -28,6 +28,10 @@
 
   "options_page": "settings/settings.html",
 
+  "side_panel": {
+    "default_path": "sidepanel/sidepanel.html"
+  },
+
   "permissions": [
     "tabs",
     "tabGroups",
@@ -37,8 +41,40 @@
     "notifications",
     "contextMenus",
     "scripting",
-    "system.memory"
+    "system.memory",
+    "sidePanel"
   ],
+
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+K",
+        "mac": "Command+Shift+K"
+      },
+      "description": "Open ForgeTabs Quick Search & Popup"
+    },
+    "auto-group-tabs": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+G",
+        "mac": "Command+Shift+G"
+      },
+      "description": "Auto-group all tabs in current window"
+    },
+    "hibernate-tabs": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+H",
+        "mac": "Command+Shift+H"
+      },
+      "description": "Hibernate inactive background tabs"
+    },
+    "snooze-active-tab": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+S",
+        "mac": "Command+Shift+S"
+      },
+      "description": "Snooze active tab for 1 hour"
+    }
+  },
 
   "host_permissions": [
     "<all_urls>"

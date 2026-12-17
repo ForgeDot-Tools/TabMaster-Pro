@@ -969,11 +969,44 @@ export async function closeInactiveTabs(windowId, days) {
 }
 
 /**
- * Hibernate (discard) all background tabs to free memory.
+ * Check if a tab URL matches any entry in the hibernate allowlist.
+ */
+export function isUrlAllowlisted(url, allowlist = []) {
+  if (!url || !Array.isArray(allowlist) || allowlist.length === 0) return false;
+  const lowerUrl = url.toLowerCase();
+  let hostname = '';
+  try { hostname = new URL(url).hostname.toLowerCase(); } catch {}
+
+  return allowlist.some((pattern) => {
+    const p = String(pattern || '').trim().toLowerCase();
+    if (!p) return false;
+    if (hostname && (hostname === p || hostname.endsWith('.' + p))) return true;
+    return lowerUrl.includes(p);
+  });
+}
+
+/**
+ * Hibernate (discard) background tabs to free memory, respecting audible & allowlist rules.
  */
 export async function hibernateTabs(windowId) {
-  const tabs = await chrome.tabs.query({ windowId, active: false, pinned: false, discarded: false });
-  const results = await Promise.allSettled(tabs.map((tab) => chrome.tabs.discard(tab.id)));
+  const query = { active: false, pinned: false, discarded: false };
+  if (windowId && windowId !== 'all') query.windowId = windowId;
+
+  const [tabs, settings] = await Promise.all([
+    chrome.tabs.query(query),
+    getSettings(),
+  ]);
+
+  const excludeAudible = settings.hibernateExcludeAudible !== false;
+  const allowlist = settings.hibernateAllowlist || [];
+
+  const eligible = tabs.filter((tab) => {
+    if (excludeAudible && tab.audible) return false;
+    if (isUrlAllowlisted(tab.url, allowlist)) return false;
+    return true;
+  });
+
+  const results = await Promise.allSettled(eligible.map((tab) => chrome.tabs.discard(tab.id)));
   return results.filter((r) => r.status === 'fulfilled').length;
 }
 
@@ -1008,9 +1041,10 @@ export async function sortTabsInGroups(windowId) {
  * Get tab statistics for the current window.
  */
 export async function getTabStats(windowId) {
+  const query = windowId && windowId !== 'all' ? { windowId } : {};
   const [tabs, groups] = await Promise.all([
-    chrome.tabs.query({ windowId }),
-    chrome.tabGroups.query({ windowId }),
+    chrome.tabs.query(query),
+    chrome.tabGroups.query(query),
   ]);
 
   const domainCounts = {};
@@ -1046,12 +1080,13 @@ export async function getTabStats(windowId) {
 }
 
 /**
- * Get all tab groups in the current window with their tabs.
+ * Get all tab groups in the current window (or all windows when windowId is 'all'/null) with their tabs.
  */
 export async function getGroupsWithTabs(windowId, prefetchedTabs = null, prefetchedGroups = null) {
+  const query = windowId && windowId !== 'all' ? { windowId } : {};
   const [groups, tabs] = await Promise.all([
-    prefetchedGroups ? Promise.resolve(prefetchedGroups) : chrome.tabGroups.query({ windowId }),
-    prefetchedTabs ? Promise.resolve(prefetchedTabs) : chrome.tabs.query({ windowId }),
+    prefetchedGroups ? Promise.resolve(prefetchedGroups) : chrome.tabGroups.query(query),
+    prefetchedTabs ? Promise.resolve(prefetchedTabs) : chrome.tabs.query(query),
   ]);
 
   const tabsByGroup = new Map();
@@ -1079,6 +1114,19 @@ export async function getGroupsWithTabs(windowId, prefetchedTabs = null, prefetc
   }
 
   return result;
+}
+
+/**
+ * Get a summary of all open normal browser windows for multi-window switching.
+ */
+export async function getAllWindowsSummary() {
+  const windows = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] });
+  return windows.map((w, idx) => ({
+    id: w.id,
+    focused: !!w.focused,
+    index: idx + 1,
+    tabCount: w.tabs ? w.tabs.length : 0,
+  }));
 }
 
 /**

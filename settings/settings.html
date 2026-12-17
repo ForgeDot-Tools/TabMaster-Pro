@@ -456,6 +456,29 @@
             <span class="number-unit">MB</span>
           </div>
         </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-name">Never Hibernate Audible Tabs</div>
+            <div class="setting-desc">Protect tabs playing audio or video from hibernation</div>
+          </div>
+          <label class="toggle">
+            <input type="checkbox" id="setting-hibernateExcludeAudible" />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+
+        <div class="setting-row" style="flex-direction:column; align-items:stretch; gap:8px;">
+          <div class="setting-info">
+            <div class="setting-name">Hibernate Allowlist</div>
+            <div class="setting-desc">Domains never hibernated manually or by Auto-Pilot (e.g. mail.google.com)</div>
+          </div>
+          <div class="tag-input-wrap" style="display:flex; gap:8px;">
+            <input type="text" class="input" id="hibernate-allowlist-input" placeholder="Add domain (e.g. slack.com) & press Enter" style="flex:1;" />
+            <button class="btn btn-secondary" id="btn-add-hibernate-allow" type="button">Add</button>
+          </div>
+          <div id="hibernate-allowlist-tags" class="tags-container" style="display:flex; flex-wrap:wrap; gap:6px;"></div>
+        </div>
       </div>
 
       <div class="settings-group">
@@ -569,6 +592,40 @@
 
     <!-- ── DATA ─────────────────────────────────────────── -->
     <section class="settings-section" id="section-data">
+      <div class="settings-group">
+        <div class="group-label">Cross-Device Sync (chrome.storage.sync)</div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-name">Enable Cloud Sync</div>
+            <div class="setting-desc">Sync settings, workspaces, and sessions across Chrome devices (100 KB quota)</div>
+          </div>
+          <label class="toggle">
+            <input type="checkbox" id="setting-syncEnabled" />
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="storage-info" style="margin-top:8px;">
+          <div class="storage-row"><span>Sync Quota Used</span><span id="sync-quota-text">– / 100 KB</span></div>
+        </div>
+        <div style="display:flex; gap:8px; margin-top:12px;">
+          <button class="btn btn-primary" id="btn-sync-push" type="button">Push to Cloud</button>
+          <button class="btn btn-secondary" id="btn-sync-pull" type="button">Pull from Cloud</button>
+        </div>
+      </div>
+
+      <div class="settings-group">
+        <div class="group-label">Keyboard Shortcuts</div>
+        <div class="storage-info">
+          <div class="storage-row"><span>Open Quick Search & Popup</span><span>Ctrl/Cmd + Shift + K</span></div>
+          <div class="storage-row"><span>Auto-Group Tabs</span><span>Ctrl/Cmd + Shift + G</span></div>
+          <div class="storage-row"><span>Hibernate Inactive Tabs</span><span>Ctrl/Cmd + Shift + H</span></div>
+          <div class="storage-row"><span>Snooze Active Tab (1h)</span><span>Ctrl/Cmd + Shift + S</span></div>
+        </div>
+        <div style="margin-top:10px;">
+          <button class="btn btn-secondary" id="btn-open-shortcuts" type="button">Customize Shortcuts in Chrome</button>
+        </div>
+      </div>
+
       <div class="settings-group">
         <div class="group-label">Storage</div>
         <div class="storage-info" id="storage-info">
